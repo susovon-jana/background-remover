@@ -36,6 +36,7 @@ function GithubIcon({ size = 14 }: { size?: number }) {
 }
 
 type Phase = 'upload' | 'processing' | 'preview'
+type WarmupStatus = 'idle' | 'warming' | 'ready' | 'error'
 
 export default function App() {
   const [phase, setPhase] = useState<Phase>('upload')
@@ -49,6 +50,7 @@ export default function App() {
   const [result, setResult] = useState<RemovalResult | null>(null)
   const [originalFile, setOriginalFile] = useState<File | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [warmupStatus, setWarmupStatus] = useState<WarmupStatus>('idle')
 
   const [bg, setBg] = useState<BackgroundState>({
     type: 'transparent',
@@ -61,9 +63,10 @@ export default function App() {
 
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null)
 
-  // Pre-warm model on idle for snappy first-use
+  // Aggressively pre-warm the model the moment the page loads, so it's
+  // typically already cached by the time the user picks an image.
   useEffect(() => {
-    warmup()
+    warmup(setWarmupStatus)
   }, [])
 
   // Cleanup blob URLs on unmount / new file
@@ -203,7 +206,7 @@ export default function App() {
         />
       </div>
 
-      <Navbar />
+      <Navbar warmupStatus={warmupStatus} />
 
       <main className="mx-auto max-w-7xl px-4 pb-24 pt-6 sm:px-6 lg:px-8">
         <Hero />
@@ -213,7 +216,7 @@ export default function App() {
           <section className="glass-strong rounded-3xl p-4 sm:p-6">
             {phase === 'upload' && (
               <>
-                <Uploader onFile={handleFile} />
+                <Uploader onFile={handleFile} warmupStatus={warmupStatus} />
                 {error && (
                   <div className="mt-4 rounded-xl border border-red-400/30 bg-red-500/10 px-4 py-3 text-sm text-red-300">
                     {error}
@@ -225,7 +228,7 @@ export default function App() {
 
             {phase === 'processing' && (
               <div className="aspect-[4/3] w-full rounded-2xl bg-white/[0.02]">
-                <ProgressView message={progress.message} percent={progress.percent} />
+                <ProgressView progress={progress} />
               </div>
             )}
 
@@ -323,7 +326,7 @@ export default function App() {
   )
 }
 
-function Navbar() {
+function Navbar({ warmupStatus }: { warmupStatus: WarmupStatus }) {
   return (
     <header className="sticky top-0 z-30 border-b border-white/5 backdrop-blur-xl">
       <div className="mx-auto flex max-w-7xl items-center justify-between px-4 py-3 sm:px-6 lg:px-8">
@@ -340,6 +343,19 @@ function Navbar() {
         </a>
 
         <nav className="flex items-center gap-1.5">
+          {/* Model readiness pill */}
+          {warmupStatus === 'ready' && (
+            <span className="hidden items-center gap-1.5 rounded-full border border-emerald-400/20 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-medium text-emerald-200 sm:inline-flex">
+              <span className="size-1.5 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.9)]" />
+              Model ready
+            </span>
+          )}
+          {warmupStatus === 'warming' && (
+            <span className="hidden items-center gap-1.5 rounded-full border border-brand-400/20 bg-brand-500/10 px-2.5 py-1 text-[11px] font-medium text-brand-200 sm:inline-flex">
+              <span className="size-1.5 rounded-full bg-brand-400 animate-pulse" />
+              Loading model
+            </span>
+          )}
           <a
             href="https://huggingface.co/briaai/RMBG-1.4"
             target="_blank"

@@ -2,12 +2,26 @@
  * Cut Studio — Background Removal Engine
  * ------------------------------------------------------------
  * 100% client-side AI. Uses @huggingface/transformers + the
- * RMBG-1.4 model (briaai/RMBG-1.4) which is a small ~50MB
- * vision transformer that runs entirely in the browser via
- * WASM / WebGPU. No API keys. No server. No cost. No upload.
+ * RMBG-1.4 model (briaai/RMBG-1.4) INT8-quantized variant.
  *
- * The model is fetched once from the HuggingFace CDN and then
- * cached by the browser Cache API so subsequent loads are fast.
+ * Why we use a CDN for the model (not bundled in the repo):
+ *  - The quantized model file is ~44 MB, which exceeds Cloudflare
+ *    Pages' 25 MB per-file limit. Even if we self-hosted, we could
+ *    not serve it from a Pages deployment.
+ *  - The HuggingFace CDN (cdn-lfs.huggingface.co / xet-bridge-us)
+ *    is free, globally edge-cached, and has no bandwidth cap.
+ *  - The browser Cache API stores the model forever after the first
+ *    download — so the same user never re-downloads it. Different
+ *    browsers/devices each need their first download (this is
+ *    unavoidable for any in-browser AI app).
+ *
+ * What we DO to make this feel seamless:
+ *  - We pre-warm aggressively on page load (see warmup()), so the
+ *    model is usually already cached by the time the user picks an
+ *    image.
+ *  - We track download speed + ETA through the progress callback.
+ *  - We use the int8-quantized model (44 MB) instead of fp32 (176 MB),
+ *    a 4× faster download with visually identical results.
  */
 import {
   env,
@@ -35,14 +49,19 @@ export interface Progress {
   stage: Stage
   message: string
   percent: number // 0-100 overall
+  /** Bytes downloaded so far (only during 'loading-model') */
+  loaded?: number
+  /** Total bytes to download (only during 'loading-model') */
+  total?: number
+  /** Estimated seconds remaining (only during 'loading-model') */
+  etaSeconds?: number
+  /** Download speed in MB/s (only during 'loading-model') */
+  speedMBps?: number
 }
 
 export interface RemovalResult {
-  /** Original image element (HTMLImageElement) */
   source: HTMLImageElement
-  /** RGBA canvas with subject preserved and background set to transparent */
   cutCanvas: HTMLCanvasElement
-  /** Alpha mask canvas (white = keep, black = remove) for previews */
   maskCanvas: HTMLCanvasElement
   width: number
   height: number
@@ -52,6 +71,56 @@ let modelPromise: Promise<{ model: PreTrainedModel; processor: any }> | null = n
 let modelInstance: { model: PreTrainedModel; processor: any } | null = null
 
 const MODEL_ID = 'briaai/RMBG-1.4'
+
+// Per-file download tracking so we can compute speed + ETA
+interface FileTransfer {
+  loaded: number
+  total: number
+  startedAt: number
+  lastUpdated: number
+  lastLoaded: number
+}
+const fileTransfers = new Map<string, FileTransfer>()
+
+function aggregateProgress(): { loaded: number; total: number; speedMBps: number; etaSeconds: number } {
+  let loaded = 0
+  let total = 0
+  let earliestStart = Infinity
+  let lastUpdated = 0
+  let lastLoaded = 0
+
+  const now = performance.now()
+  for (const t of fileTransfers.values()) {
+    loaded += t.loaded
+    total += t.total
+    if (t.startedAt && t.startedAt < earliestStart) earliestStart = t.startedAt
+    if (t.lastUpdated > lastUpdated) {
+      lastUpdated = t.lastUpdated
+      lastLoaded = t.lastLoaded
+    }
+  }
+
+  if (!total || loaded >= total) {
+    return { loaded, total, speedMBps: 0, etaSeconds: 0 }
+  }
+
+  // Use a sliding window: overall average speed since downloads started
+  const elapsedSec = Math.max(0.5, (now - earliestStart) / 1000)
+  const speedBps = loaded / elapsedSec
+  const speedMBps = speedBps / (1024 * 1024)
+  const remainingBytes = total - loaded
+  const etaSeconds = speedBps > 0 ? remainingBytes / speedBps : 0
+
+  return { loaded, total, speedMBps, etaSeconds }
+}
+
+function formatBytes(b: number): string {
+  if (!b) return '0 B'
+  const k = 1024
+  const units = ['B', 'KB', 'MB', 'GB']
+  const i = Math.floor(Math.log(b) / Math.log(k))
+  return `${(b / Math.pow(k, i)).toFixed(i >= 2 ? 1 : 0)} ${units[i]}`
+}
 
 async function loadModel(onProgress?: (p: Progress) => void): Promise<{
   model: PreTrainedModel
@@ -63,31 +132,66 @@ async function loadModel(onProgress?: (p: Progress) => void): Promise<{
     modelPromise = (async () => {
       onProgress?.({
         stage: 'loading-model',
-        message: 'Downloading AI model (~50MB, cached for next time)',
-        percent: 5,
+        message: 'Preparing to download AI model…',
+        percent: 2,
+        loaded: 0,
+        total: 0,
+        speedMBps: 0,
+        etaSeconds: 0,
       })
 
-      // RMBG-1.4 is registered as a custom model — AutoModel handles it
-      // when we pass `model_type: 'custom'` so it doesn't try to dispatch
-      // to a specialised class.
       const model: any = await AutoModel.from_pretrained(MODEL_ID, {
         config: { model_type: 'custom' },
-        quantized: false,
+        // INT8 quantized: 44 MB instead of 176 MB — visually identical quality
+        quantized: true,
         progress_callback: (info: any) => {
-          if (info?.status === 'progress' && typeof info.progress === 'number') {
-            const pct = Math.max(5, Math.min(85, Math.round(info.progress)))
+          if (!info) return
+
+          // Per-file progress: track loaded / total
+          if (info.status === 'progress') {
+            const file = info.file ?? info.name ?? 'unknown'
+            const loaded = Number(info.loaded ?? 0)
+            const total = Number(info.total ?? 0)
+            const now = performance.now()
+
+            const existing = fileTransfers.get(file) ?? {
+              loaded: 0,
+              total: 0,
+              startedAt: now,
+              lastUpdated: now,
+              lastLoaded: 0,
+            }
+            existing.loaded = loaded
+            existing.total = total
+            existing.lastUpdated = now
+            existing.lastLoaded = loaded
+            fileTransfers.set(file, existing)
+
+            const agg = aggregateProgress()
+            const overallPct =
+              agg.total > 0 ? Math.max(5, Math.min(85, Math.round((agg.loaded / agg.total) * 80) + 5)) : 5
+
             onProgress?.({
               stage: 'loading-model',
-              message: `Downloading model weights… ${pct}%`,
-              percent: pct,
+              message: `Downloading model — ${formatBytes(agg.loaded)} / ${formatBytes(agg.total)}`,
+              percent: overallPct,
+              loaded: agg.loaded,
+              total: agg.total,
+              speedMBps: agg.speedMBps,
+              etaSeconds: agg.etaSeconds,
             })
-          } else if (info?.status === 'ready') {
-            onProgress?.({ stage: 'loading-model', message: 'Preparing model…', percent: 88 })
+          } else if (info.status === 'ready') {
+            onProgress?.({
+              stage: 'loading-model',
+              message: 'Preparing model for inference…',
+              percent: 88,
+            })
+          } else if (info.status === 'done') {
+            // File finished — keep it in the map so totals stay accurate
           }
         },
       })
 
-      // The processor needs the explicit pre-processing config that RMBG-1.4 expects.
       const processor = await AutoProcessor.from_pretrained(MODEL_ID, {
         config: {
           do_normalize: true,
@@ -109,8 +213,12 @@ async function loadModel(onProgress?: (p: Progress) => void): Promise<{
   return modelPromise
 }
 
-export async function isModelLoaded() {
+export function isModelLoaded() {
   return modelInstance !== null
+}
+
+export function getModelLoadPromise() {
+  return modelPromise
 }
 
 export async function removeBackground(
@@ -121,46 +229,38 @@ export async function removeBackground(
 
   onProgress?.({ stage: 'processing', message: 'Reading image…', percent: 93 })
 
-  // Load image (RawImage supports both URL and HTMLImageElement)
   const image = await RawImage.fromURL(
     typeof imageSource === 'string' ? imageSource : imageSource.src,
   )
 
   onProgress?.({ stage: 'processing', message: 'Pre-processing image…', percent: 95 })
 
-  // Pre-process image into model input tensors
   const { pixel_values } = await processor(image)
 
   onProgress?.({ stage: 'processing', message: 'Running AI segmentation…', percent: 97 })
 
-  // Run inference — returns a tensor of mask probabilities
   const { output } = await model({ input: pixel_values })
 
-  // Resize mask back to original image dimensions
   onProgress?.({ stage: 'processing', message: 'Compositing result…', percent: 99 })
   const mask = await RawImage.fromTensor(output[0].mul(255).to('uint8')).resize(
     image.width,
     image.height,
   )
 
-  // Build cutout canvas (subject + transparent background)
   const cutCanvas = document.createElement('canvas')
   cutCanvas.width = image.width
   cutCanvas.height = image.height
   const cutCtx = cutCanvas.getContext('2d', { willReadFrequently: true })!
 
-  // Draw the original image, then multiply alpha channel by mask
   cutCtx.drawImage(image.toCanvas(), 0, 0)
   const pixelData = cutCtx.getImageData(0, 0, image.width, image.height)
   const data = pixelData.data
   for (let i = 0; i < mask.data.length; i++) {
-    // mask.data[i] is 0..255; data alpha is at offset i*4 + 3
     const m = mask.data[i] / 255
     data[i * 4 + 3] = Math.round(data[i * 4 + 3] * m)
   }
   cutCtx.putImageData(pixelData, 0, 0)
 
-  // Build a mask-only canvas for visualisation (white = keep)
   const maskCanvas = document.createElement('canvas')
   maskCanvas.width = image.width
   maskCanvas.height = image.height
@@ -175,7 +275,6 @@ export async function removeBackground(
   }
   maskCtx.putImageData(maskImage, 0, 0)
 
-  // Source image element
   const source =
     typeof imageSource === 'string'
       ? await loadImageElement(imageSource)
@@ -183,13 +282,7 @@ export async function removeBackground(
 
   onProgress?.({ stage: 'done', message: 'Done', percent: 100 })
 
-  return {
-    source,
-    cutCanvas,
-    maskCanvas,
-    width: image.width,
-    height: image.height,
-  }
+  return { source, cutCanvas, maskCanvas, width: image.width, height: image.height }
 }
 
 function loadImageElement(src: string): Promise<HTMLImageElement> {
@@ -202,9 +295,33 @@ function loadImageElement(src: string): Promise<HTMLImageElement> {
   })
 }
 
-export async function warmup() {
-  // Pre-fetch model on idle so the first real removal is instant
+/**
+ * Pre-warm the model the moment the page loads. The download runs silently
+ * in the background, so by the time the user picks an image, the model is
+ * typically already cached locally and removal is instant.
+ *
+ * Call this from App's useEffect on mount. Uses requestIdleCallback so it
+ * doesn't compete with the initial render / font loading.
+ */
+export function warmup(onStatus?: (status: 'warming' | 'ready' | 'error') => void) {
+  if (modelInstance) {
+    onStatus?.('ready')
+    return
+  }
+  onStatus?.('warming')
+
+  const run = () => {
+    loadModel()
+      .then(() => onStatus?.('ready'))
+      .catch((e) => {
+        console.warn('Model pre-warm failed (will retry on next interaction):', e)
+        onStatus?.('error')
+      })
+  }
+
   if ('requestIdleCallback' in window) {
-    ;(window as any).requestIdleCallback(() => loadModel().catch(() => {}), { timeout: 4000 })
+    ;(window as any).requestIdleCallback(run, { timeout: 2000 })
+  } else {
+    setTimeout(run, 1500)
   }
 }

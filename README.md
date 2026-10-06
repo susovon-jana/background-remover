@@ -33,7 +33,34 @@ Built with **React 19 + Vite 8 + TypeScript + Tailwind CSS 4 + Transformers.js**
 - Export controls: PNG / JPG / WEBP, quality slider
 - 100% responsive, mobile-friendly, dark-mode aesthetic
 - Privacy badge + on-device indicator
-- Lightweight deploy (~250 KB gzipped, no server)
+- Lightweight deploy (~260 KB gzipped, no server)
+- **Smart pre-warming** — model starts downloading the moment the page loads
+- **Live download stats** — speed, ETA, bytes downloaded
+- **Model readiness badge** in the navbar — green when ready to use
+
+---
+
+## The honest truth about the model download
+
+A real AI model that removes backgrounds well needs ~44 MB of neural-network weights. There is no way to magically avoid loading those weights into the browser at least once per browser. **However**, this app does several things to make the experience seamless:
+
+| What we do | Why |
+| --- | --- |
+| Use the **int8-quantized** RMBG-1.4 (44 MB, not 176 MB) | 4× smaller download, visually identical quality |
+| **Pre-warm on page load** — model starts fetching the moment the user opens the site, not when they pick an image | By the time they pick an image, the model is often already cached locally |
+| **Browser Cache API** stores the model forever after first download | Same user, same browser = instant on every future visit |
+| **Live progress UI** — shows speed (MB/s), ETA, bytes downloaded | User knows exactly what's happening, not just a spinner |
+| **Status badge in navbar** — green when model is ready | User can see when it's safe to drop an image |
+| Model is served from **HuggingFace's free global CDN** | Edge-cached worldwide, no bandwidth cap, no cost |
+
+**Why not bundle the model in the GitHub repo?** Because:
+1. Cloudflare Pages has a **25 MB per-file limit** on the free tier — a 44 MB model file would be rejected at deploy time.
+2. Even if it fit, every `git clone` would download the binary, bloating the repo.
+3. HuggingFace's CDN is free, globally distributed, and edge-cached — there's no benefit to self-hosting for free-tier users.
+
+**Why can't the same model be pre-loaded on every visitor's browser?** Because browsers don't share state across different origins. Each visitor's browser has its own cache. This is a fundamental web security boundary.
+
+**Want to skip the download entirely?** The only way is to use a server-side AI API (like the paid remove.bg you originally had). That contradicts the "100% free + private" goal of this project. The model download IS the price of free + private.
 
 ---
 
@@ -49,8 +76,9 @@ npm run dev
 # 3. Open the printed URL (usually http://localhost:5173)
 ```
 
-> First run will download the RMBG-1.4 model (~50 MB) from HuggingFace.
-> The browser caches it, so subsequent loads are fast.
+> First run will download the RMBG-1.4 int8-quantized model (~44 MB) from HuggingFace.
+> It starts automatically the moment you open the page — by the time you pick an image,
+> it's usually already cached. The browser keeps it forever after.
 
 ---
 
@@ -178,14 +206,15 @@ The model itself (`briaai/RMBG-1.4`) is downloaded once from the HuggingFace CDN
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
+| Cloudflare deploy says `Output directory "dist" not found` | Wrong framework preset selected | Set framework preset to **None**, build command `npm run build`, output `dist` |
+| Cloudflare auto-runs `npx vitepress build` | Repo had leftover VitePress files OR picked VitePress preset | Clean repo (delete `.vitepress/` folder) and select preset **None** |
 | Model load hangs forever | COOP/COEP headers not set | Verify `public/_headers` exists and is deployed |
 | "Cross-Origin Isolation disabled" warning | Same as above | Same as above |
 | Build fails with "manualChunks is not a function" | Older Vite config | Already fixed in `vite.config.ts` |
-| `ReferenceError: RMBG is not defined` | Old transformers.js API | Already fixed — using `AutoModel` |
 | Cloudflare upload rejects `.wasm` file | File >25MB | Already handled via `excludeOrtWasm` plugin |
-| Slow inference on first load | Cold model cache | Expected — model is ~50MB, cached afterwards |
 | Slow inference every load | Cross-origin isolation not enabled | Check `_headers` deployed |
 | "No backend available" | Browser too old | Use Chrome 113+, Firefox 110+, Safari 16.4+ |
+| First-load feels slow | First-time model download (44 MB) | Expected — subsequent visits are instant |
 
 ---
 
