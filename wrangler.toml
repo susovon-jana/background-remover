@@ -1,0 +1,7 @@
+# Cloudflare Pages project config (used by `wrangler pages deploy`)
+# This file is OPTIONAL — you can also deploy via the Cloudflare dashboard
+# by connecting your GitHub repo (recommended for the free tier).
+
+name = "cut-studio"
+compatibility_date = "2025-01-01"
+pages_build_output_dir = "dist"

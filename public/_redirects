@@ -1,0 +1,2 @@
+# SPA fallback — every unknown route returns index.html so React can route
+/*    /index.html   200
