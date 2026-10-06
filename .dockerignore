@@ -1,0 +1,20 @@
+# Don't copy these into the Docker image — speeds up builds
+node_modules
+dist
+.git
+.gitignore
+.vscode
+.wrangler
+.dev.vars
+*.log
+.DS_Store
+
+# Editor / OS cruft
+.idea
+*.suo
+*.user
+*.swp
+*.swo
+
+# Cloudflare-specific (still works, just skipped in HF build)
+wrangler.toml

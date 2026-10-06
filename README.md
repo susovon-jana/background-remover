@@ -1,8 +1,19 @@
+---
+title: Cut Studio
+emoji: ✂️
+colorFrom: indigo
+colorTo: purple
+sdk: docker
+app_port: 7860
+pinned: false
+license: mit
+---
+
 # Cut Studio — Free AI Background Remover
 
-A modern, 100% **free**, **private**, browser-based background remover. No sign-up, no API keys, no watermarks, no surprise bills. The AI model runs entirely on your device using WebAssembly / WebGPU.
+A modern, 100% **free**, **private**, browser-based background remover. No sign-up, no API keys, no watermarks, no surprise bills. The AI model runs entirely on your device using WebAssembly.
 
-Built with **React 19 + Vite 8 + TypeScript + Tailwind CSS 4 + Transformers.js** (the RMBG-1.4 model from BRIA AI). Deploys cleanly to **Cloudflare Pages free tier**.
+Built with **React 19 + Vite 8 + TypeScript + Tailwind CSS 4 + Transformers.js** (the RMBG-1.4 int8 model from BRIA AI). Deploys cleanly to **HuggingFace Spaces** (recommended) or **Cloudflare Pages** — both free tiers.
 
 ---
 
@@ -91,49 +102,84 @@ npm run preview    # locally preview the production build
 
 ---
 
-## Deploy to Cloudflare Pages (FREE tier)
+## Deploy — pick your host (both are free)
 
-### Method A — Connect to GitHub via dashboard (recommended, easiest)
+This repo is configured to deploy to either **HuggingFace Spaces** (recommended — native home of the AI model) or **Cloudflare Pages**. Pick ONE.
+
+---
+
+### Option A — HuggingFace Spaces (recommended)
+
+HuggingFace is the natural home for AI apps — the model lives on the same network, the build pipeline understands ML, and you get free CPU-based hosting with no sleep behavior on the static plan.
+
+**Steps:**
+
+1. **Create a HF Space**
+   - Go to <https://huggingface.co/new-space>
+   - **Space name:** `cut-studio` (or whatever you like)
+   - **License:** MIT
+   - **SDK:** `Docker` (the YAML frontmatter in this README auto-selects this — leave the SDK selector on Docker if asked)
+   - **Visibility:** Public
+   - Click **Create Space**
+
+2. **Clone the Space locally (or use the HF web editor)**
+   ```bash
+   # Replace YOUR_USERNAME with your HuggingFace username
+   git clone https://huggingface.co/spaces/YOUR_USERNAME/cut-studio
+   cd cut-studio
+   ```
+
+3. **Copy all the files from this repo into the cloned Space folder** (overwrite everything — including the README with its YAML frontmatter, the Dockerfile, nginx.conf, src/, etc.)
+
+4. **Commit and push**
+   ```bash
+   git add -A
+   git commit -m "Initial Space setup"
+   git push
+   ```
+
+5. **Wait ~3 minutes** for the Docker build to finish. You'll see logs in the Space's "Logs" tab. When done, your app is live at:
+   ```
+   https://YOUR_USERNAME-cut-studio.hf.space
+   ```
+
+> The Dockerfile builds the Vite app inside Node 20, then serves the static `dist/` via nginx with the COOP/COEP headers needed for the WASM model. The nginx config also handles SPA routing.
+
+> **Note:** HF Spaces free CPU tier sleeps after 48h of inactivity. First hit after sleep takes ~30 seconds to wake up. The model is then re-fetched from the HF model hub (still cached per-browser).
+
+---
+
+### Option B — Cloudflare Pages
+
+Use this if you already have a Cloudflare account set up or want a custom domain.
 
 1. **Push this repo to GitHub**
    - In VS Code, open the project folder.
    - Press `Ctrl+Shift+G` (Source Control) → **Initialize Repository** (if needed).
-   - Add a commit message like `Initial commit` → click **Commit**.
-   - Click **Publish to GitHub** in the Source Control panel → choose a repo name (e.g. `cut-studio`) → select **Public** or **Private**.
+   - Commit, then click **Publish to GitHub** → name it `cut-studio`.
 
 2. **Connect to Cloudflare Pages**
    - Go to <https://dash.cloudflare.com/> → **Workers & Pages** → **Create** → **Pages** → **Connect to Git**.
-   - Authorize Cloudflare to access GitHub, then select your `cut-studio` repo.
+   - Authorize Cloudflare to access GitHub, select your `cut-studio` repo.
 
-3. **Configure the build**
-   - **Framework preset:** `Vite`
+3. **Configure the build** — these exact values matter:
+   - **Framework preset:** `None` (NOT VitePress!)
    - **Build command:** `npm run build`
    - **Build output directory:** `dist`
    - **Root directory:** (leave blank)
-   - **Environment variables:** none required
    - Click **Save and Deploy**.
 
-4. **Wait ~30 seconds.** Cloudflare runs the build, then you'll get a URL like `cut-studio.pages.dev`. Done.
+4. Wait ~30 seconds. Live at `cut-studio.pages.dev`.
 
-> The `public/_headers` and `public/_redirects` files in this repo are picked up by Cloudflare automatically — they enable the `Cross-Origin-Opener-Policy` and `Cross-Origin-Embedder-Policy` headers required for the ONNX runtime's WASM threads (SharedArrayBuffer). Without these, the model would still work but ~10× slower.
+> `public/_headers` and `public/_redirects` configure COOP/COEP and SPA routing automatically.
 
-### Method B — Direct upload (if you don't want GitHub)
+---
 
-1. Run `npm run build`.
-2. In Cloudflare Pages → **Create** → **Direct Upload**.
-3. Drag the `dist/` folder into the dashboard.
-4. Done.
-
-### Method C — Wrangler CLI
+### Option C — Local deploy via Wrangler (Cloudflare CLI)
 
 ```bash
-# Install Wrangler once
 npm install -g wrangler
-
-# Login to your Cloudflare account
 npx wrangler login
-
-# Deploy
 npm run deploy    # runs: vite build && wrangler pages deploy dist
 ```
 
@@ -206,15 +252,16 @@ The model itself (`briaai/RMBG-1.4`) is downloaded once from the HuggingFace CDN
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
+| `no available backend found` + `Failed to fetch dynamically imported module: blob:...` | onnxruntime-web's worker pattern fails under Vite prod build | Already fixed — `bg-remover.ts` sets `numThreads=1`, `proxy=false`, `executionProviders=['wasm']` |
+| HF Space build fails with "Dockerfile not found" | README YAML frontmatter missing or `sdk` not `docker` | Verify the top of `README.md` has the YAML block with `sdk: docker` |
+| HF Space shows "Build failed" | Missing file or syntax error in repo | Check the Space's **Logs** tab for the exact error |
+| HF Space shows "App running" but page is blank | nginx not serving the right port | Verify `app_port: 7860` in README YAML matches `listen 7860` in `nginx.conf` |
 | Cloudflare deploy says `Output directory "dist" not found` | Wrong framework preset selected | Set framework preset to **None**, build command `npm run build`, output `dist` |
 | Cloudflare auto-runs `npx vitepress build` | Repo had leftover VitePress files OR picked VitePress preset | Clean repo (delete `.vitepress/` folder) and select preset **None** |
-| Model load hangs forever | COOP/COEP headers not set | Verify `public/_headers` exists and is deployed |
-| "Cross-Origin Isolation disabled" warning | Same as above | Same as above |
-| Build fails with "manualChunks is not a function" | Older Vite config | Already fixed in `vite.config.ts` |
-| Cloudflare upload rejects `.wasm` file | File >25MB | Already handled via `excludeOrtWasm` plugin |
+| Model load hangs forever | COOP/COEP headers not set | Verify `public/_headers` (Cloudflare) or `nginx.conf` (HF) deployed correctly |
 | Slow inference every load | Cross-origin isolation not enabled | Check `_headers` deployed |
 | "No backend available" | Browser too old | Use Chrome 113+, Firefox 110+, Safari 16.4+ |
-| First-load feels slow | First-time model download (44 MB) | Expected — subsequent visits are instant |
+| First-load feels slow | First-time model download (44 MB) | Expected — subsequent visits are instant (browser cache) |
 
 ---
 

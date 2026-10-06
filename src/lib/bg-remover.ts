@@ -43,6 +43,26 @@ const ONNX_VERSION = '1.21.0'
 env.backends.onnx.wasm.wasmPaths =
   `https://cdn.jsdelivr.net/npm/onnxruntime-web@${ONNX_VERSION}/dist/`
 
+// CRITICAL FIX: Disable multi-threading and the Worker proxy.
+//
+// By default onnxruntime-web tries to spawn a Web Worker from a blob: URL
+// and then dynamically import() a JSEP module from inside that worker.
+// This pattern breaks under Vite's production build on any static host
+// (Cloudflare Pages, HuggingFace Spaces, GitHub Pages, etc.) — the blob:
+// URL has no base to resolve the dynamic import against, so you get the
+// dreaded "Failed to fetch dynamically imported module" error.
+//
+// Running on the main thread (single-threaded, no proxy worker) avoids
+// the blob worker pattern entirely. Inference is ~30% slower than multi-
+// threaded would be, but it actually works reliably on every host.
+env.backends.onnx.wasm.numThreads = 1
+env.backends.onnx.wasm.proxy = false
+
+// Force WASM backend only — skip WebGPU (which also uses a worker with the
+// same blob: URL dynamic import problem).
+// `executionProviders` is the official transformers.js config key for this.
+env.backends.onnx.executionProviders = ['wasm']
+
 export type Stage = 'idle' | 'loading-model' | 'processing' | 'done' | 'error'
 
 export interface Progress {
